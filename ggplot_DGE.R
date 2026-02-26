@@ -1,37 +1,64 @@
-library(ggplot2)
-library("magrittr")
-library(tibble)
-library(edgeR)
+#!/usr/bin/env Rscript
 
-library(ggplot2)
+suppressPackageStartupMessages({
+  library(ggplot2)
+})
 
-plot_volcano_ggplot <- function(file_path) {
-  results <- read.csv(file_path)
-  # Assume we have a data frame called 'results' with columns 'logFC', 'PValue', and 'FDR'
-  threshold_logFC <- 2 # Threshold for log fold change
-  threshold_pval <- 0.05 # Threshold for P-value
-  threshold_fdr <- 0.05
-  # Create a 'Significant' column based on both logFC and PValue/FDR
-  # Creating the 'Significant' column based on logFC threshold and P-value
-  # Create a vector to store the classification
-  results$Significant <- ifelse(results$logFC <= -2 & results$PValue <=0.05, "Down", 
-                           ifelse(results$logFC >= 2 & results$PValue <=0.05, "Up", "Normal"))
-  # Assume 'Significant' is a column in your results that is TRUE for significant genes
-  # and 'Up' is TRUE for upregulated genes and FALSE for downregulated genes.
-  # If not, you would need to create this column based on your criteria for significance and direction of change.
+classify_significance <- function(results, logfc_threshold = 2, pvalue_threshold = 0.05) {
+  required_cols <- c("logFC", "PValue")
+  missing_cols <- setdiff(required_cols, colnames(results))
+  if (length(missing_cols) > 0) {
+    stop(sprintf("Input file is missing required columns: %s", paste(missing_cols, collapse = ", ")))
+  }
 
-  ggplot(results, aes(x = logFC, y = -log10(PValue), color = Significant)) +
-    geom_point(size = 2) +
-    scale_color_manual(values = c("Down" = "blue", "Up" = "red", "Normal" = "grey")) +
-    labs(x="Log2 Fold Change", y="-Log10 P-value", title=paste("Volcano Plot for", basename(file_path))) +
-    geom_hline(yintercept=-log10(0.05), linetype="dashed", color="black") +
-    geom_vline(xintercept=2,color="red",linetype="dashed") +  # Threshold for log2 fold change
-    geom_vline(xintercept=-2,color="blue",linetype="dashed") +  # Threshold for log2 fold change
-    
-    theme_minimal() +
-    guides(color=guide_legend(override.aes=list(alpha=1)))
+  results$Significant <- ifelse(
+    results$logFC <= -logfc_threshold & results$PValue <= pvalue_threshold,
+    "Down",
+    ifelse(results$logFC >= logfc_threshold & results$PValue <= pvalue_threshold, "Up", "Normal")
+  )
+  results
 }
 
-# Usage
-plot_volcano_ggplot("DGE_results1.csv")
+plot_volcano <- function(results, title, logfc_threshold = 2, pvalue_threshold = 0.05) {
+  ggplot(results, aes(x = logFC, y = -log10(PValue), color = Significant)) +
+    geom_point(size = 1.5, alpha = 0.8) +
+    scale_color_manual(values = c("Down" = "blue", "Up" = "red", "Normal" = "grey")) +
+    labs(x = "Log2 Fold Change", y = "-Log10 P-value", title = title) +
+    geom_hline(yintercept = -log10(pvalue_threshold), linetype = "dashed", color = "black") +
+    geom_vline(xintercept = c(-logfc_threshold, logfc_threshold), linetype = "dashed", color = "black") +
+    theme_minimal()
+}
 
+save_volcano_plot <- function(file_path, output_path = NULL, logfc_threshold = 2, pvalue_threshold = 0.05) {
+  results <- read.csv(file_path, check.names = FALSE)
+  results <- classify_significance(results, logfc_threshold, pvalue_threshold)
+
+  title <- paste("Volcano Plot for", basename(file_path))
+  p <- plot_volcano(results, title, logfc_threshold, pvalue_threshold)
+
+  if (is.null(output_path)) {
+    output_path <- paste0(tools::file_path_sans_ext(file_path), "_volcano.png")
+  }
+
+  ggsave(output_path, p, width = 8, height = 6, dpi = 300)
+  message(sprintf("Saved volcano plot to: %s", output_path))
+}
+
+main <- function() {
+  args <- commandArgs(trailingOnly = TRUE)
+  input_csv <- ifelse(length(args) >= 1, args[[1]], "DGE_results_genotypeda1tt8fae1.csv")
+  output_png <- ifelse(length(args) >= 2, args[[2]], NA_character_)
+
+  if (!file.exists(input_csv)) {
+    stop(sprintf("Input file not found: %s", input_csv))
+  }
+
+  save_volcano_plot(
+    file_path = input_csv,
+    output_path = if (is.na(output_png)) NULL else output_png
+  )
+}
+
+if (sys.nframe() == 0) {
+  main()
+}

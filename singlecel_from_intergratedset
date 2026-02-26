@@ -1,32 +1,66 @@
-# Load necessary libraries
-library(Seurat)
-library(SingleCellExperiment)
-library(SingleR)
-library(HumanPrimaryCellAtlasData) # Example reference dataset
+#!/usr/bin/env Rscript
 
-# Your existing Seurat object is named seurat_object
+suppressPackageStartupMessages({
+  library(Seurat)
+  library(SingleCellExperiment)
+  library(SingleR)
+  library(celldex)
+})
 
-# Step 1: Set the 'integrated' assay as the default
-DefaultAssay(seurat_object) <- 'integrated'
+annotate_cells_with_singler <- function(seurat_object, assay = "integrated") {
+  if (!(assay %in% Assays(seurat_object))) {
+    stop(sprintf("Assay '%s' not found in Seurat object.", assay))
+  }
 
-# Step 2: Convert Seurat object to SingleCellExperiment format
-sce_data <- as.SingleCellExperiment(seurat_object)
+  DefaultAssay(seurat_object) <- assay
+  sce_data <- as.SingleCellExperiment(seurat_object)
+  ref_dataset <- celldex::HumanPrimaryCellAtlasData()
 
-# Step 3: Choose a reference dataset for SingleR (example using HumanPrimaryCellAtlasData)
-data("HumanPrimaryCellAtlasData")
-ref_dataset <- HumanPrimaryCellAtlasData()
+  annotations <- SingleR(
+    test = sce_data,
+    ref = ref_dataset,
+    labels = ref_dataset$label.main
+  )
 
-# Step 4: Perform cell type annotation with SingleR
-annotations <- SingleR(test = sce_data, ref = ref_dataset, labels = ref_dataset$label.main)
+  seurat_object$predictedCellType <- annotations$labels
+  list(seurat_object = seurat_object, annotations = annotations)
+}
 
-# Step 5: Examine the top few annotations to verify
-head(annotations)
+plot_annotations <- function(seurat_object, reduction = "umap") {
+  if (!(reduction %in% names(seurat_object@reductions))) {
+    stop(sprintf("Reduction '%s' not found in Seurat object.", reduction))
+  }
 
-# (Optional) Add annotations back to the original Seurat object for further analysis
-# Assuming the cell IDs/order in sce_data and seurat_object are the same
-seurat_object$predictedCellType <- annotations$labels
+  DimPlot(
+    seurat_object,
+    reduction = reduction,
+    group.by = "predictedCellType",
+    label = TRUE,
+    label.size = 4
+  )
+}
 
-# (Optional) Visualization: UMAP plot colored by predicted cell types
-DimPlot(seurat_object, reduction = "umap", group.by = "predictedCellType", label = TRUE, label.size = 4)
+main <- function() {
+  args <- commandArgs(trailingOnly = TRUE)
 
-# Note: The visualization step assumes you have UMAP coordinates already calculated in your Seurat object.
+  if (length(args) < 1) {
+    stop("Usage: Rscript singlecel_from_intergratedset <input_seurat_rds> [output_seurat_rds]")
+  }
+
+  input_rds <- args[[1]]
+  output_rds <- ifelse(length(args) >= 2, args[[2]], "annotated_seurat_object.rds")
+
+  if (!file.exists(input_rds)) {
+    stop(sprintf("Input RDS not found: %s", input_rds))
+  }
+
+  seurat_object <- readRDS(input_rds)
+  annotation_result <- annotate_cells_with_singler(seurat_object)
+
+  saveRDS(annotation_result$seurat_object, output_rds)
+  message(sprintf("Saved annotated Seurat object to: %s", output_rds))
+}
+
+if (sys.nframe() == 0) {
+  main()
+}

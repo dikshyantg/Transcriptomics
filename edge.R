@@ -1,91 +1,104 @@
-setwd("/Volumes/USB/learn_transcriptomics")
-library("dplyr")
-library("knitr")
-library(ggplot2)
-library("magrittr")
-library(tibble)
-library(edgeR)
+#!/usr/bin/env Rscript
 
-# Read in the count matrix
-counts <- as.matrix(read.csv("dge_counts.csv", row.names = 1))
-metadata_1 = read.csv("metadata.csv",row.names = 1)
-# Identify the row name to remove
-row_name_to_remove <- "LG45"  # Specify the row name you want to remove
+suppressPackageStartupMessages({
+  library(edgeR)
+})
 
-# Check if the row name exists in the row names of the data frame
-if (row_name_to_remove %in% rownames(metadata_1)) {
-  # Remove the corresponding row from metadata
-  metadata_1 <- metadata_1[rownames(metadata_1) != row_name_to_remove, , drop = FALSE]
-} else {
-  # If the row name does not exist, print a message
-  message(paste("Row name", row_name_to_remove, "not found. No rows removed."))
-}
-dge <- DGEList(counts=counts, group=metadata_1$genotype, samples = metadata_1)
-## filterByExpr function in edgeR is designed to filter out genes that are not expressed at a significant level across the samples in a dataset.
-keep <- filterByExpr(dge)
-dge <- dge[keep, , keep.lib.sizes=FALSE]
-# Normalizing the Data
-#Normalization is crucial for removing differences in library sizes and other technical variations.
-dge <- calcNormFactors(dge)
+read_inputs <- function(counts_path, metadata_path) {
+  counts <- as.matrix(read.csv(counts_path, row.names = 1, check.names = FALSE))
+  metadata <- read.csv(metadata_path, row.names = 1, check.names = FALSE)
 
-
-# Design Matrix and Model Fitting
-#Creating a design matrix reflecting the experimental setup and fit a model to the normalized counts.
-#By defining the levels and their order, we are implicitly setting the first level as the baseline category against which comparisons will be made in our analysis.
-dge$samples$genotype <- factor(dge$samples$genotype, 
-                               levels = c("tt8fae1", "da1tt8fae1", 
-                                          "dar1tt8fae1","da1dar1tt8fae1" ,"upl3tt8fae1"))
-
-design <- model.matrix(~ genotype, data = dge$samples)
-
-dge <- estimateDisp(dge, design)
-fit <- glmQLFit(dge, design)
-
-# Performing the Differential Expression Analysis
-# glmQLFTest to test for differential expression.
-# da1tt8fae1 compared to the baseline tt8fae1, we would use coef=2
-qlf_1 <- glmQLFTest(fit, coef=2)
-# next one  
-#"dar1tt8fae1" to control 
-qlf_2 <- glmQLFTest(fit, coef=3)
-
-# next one "da1dar1tt8fae1" 
-qlf_3 <- glmQLFTest(fit, coef=4)
-
-# next one 
-# "upl3tt8fae1"
-qlf_4 <- glmQLFTest(fit, coef=5)
-
-
-## saving important files 
-save(fit, file="edgeR_fit_object.RData")
-## qlf file 
-save(qlf, file="edgeR_qlf_object.RData")
-
-
-# Function to save qlf results to CSV
-## for a single file 
-results1 <- topTags(qlf_1, n=Inf)$table
-write.csv(results1, "DGE_results1.csv")
-
-##. for all file at once make a function 
-save_qlf_results <- function(qlf_list, prefix="DGE_results") {
-  for (i in seq_along(qlf_list)) {
-    qlf_obj <- qlf_list[[i]]
-    results <- topTags(qlf_obj, n=Inf)$table
-    file_name <- paste(prefix, i, ".csv", sep="")
-    write.csv(results, file_name)
+  if (!all(colnames(counts) %in% rownames(metadata))) {
+    stop("All count matrix columns must exist as row names in metadata.")
   }
+
+  metadata <- metadata[colnames(counts), , drop = FALSE]
+  list(counts = counts, metadata = metadata)
 }
 
-# Assuming qlf_1, qlf_2, qlf_3, qlf_4 exist and are my qlf objects
-# Generate the names of these qlf objects
-qlf_names <- paste("qlf_", 1:4, sep="")
+remove_sample <- function(metadata, sample_id = NULL) {
+  if (is.null(sample_id) || sample_id == "") {
+    return(metadata)
+  }
 
-# Retrieve the qlf objects by their names and create a list
-qlf_list <- mget(qlf_names)
+  if (!(sample_id %in% rownames(metadata))) {
+    message(sprintf("Sample '%s' not found in metadata. Nothing removed.", sample_id))
+    return(metadata)
+  }
 
-# Save the results of each qlf analysis to a CSV file
-save_qlf_results(qlf_list)
+  metadata[rownames(metadata) != sample_id, , drop = FALSE]
+}
 
+build_design <- function(metadata, genotype_column = "genotype", genotype_levels = NULL) {
+  if (!(genotype_column %in% colnames(metadata))) {
+    stop(sprintf("Metadata is missing required column '%s'.", genotype_column))
+  }
 
+  if (!is.null(genotype_levels)) {
+    metadata[[genotype_column]] <- factor(metadata[[genotype_column]], levels = genotype_levels)
+  } else {
+    metadata[[genotype_column]] <- factor(metadata[[genotype_column]])
+  }
+
+  if (any(is.na(metadata[[genotype_column]]))) {
+    stop("Some genotype labels are not included in genotype_levels.")
+  }
+
+  model.matrix(reformulate(genotype_column), data = metadata)
+}
+
+run_edger <- function(counts, metadata, design) {
+  dge <- DGEList(counts = counts, group = metadata$genotype, samples = metadata)
+  keep <- filterByExpr(dge, design = design)
+  dge <- dge[keep, , keep.lib.sizes = FALSE]
+  dge <- calcNormFactors(dge)
+
+  dge <- estimateDisp(dge, design)
+  fit <- glmQLFit(dge, design)
+  list(dge = dge, fit = fit)
+}
+
+run_all_contrasts <- function(fit, design, prefix = "DGE_results") {
+  n_coefficients <- ncol(design)
+  if (n_coefficients < 2) {
+    stop("Need at least one non-intercept coefficient to run contrasts.")
+  }
+
+  qlf_list <- lapply(2:n_coefficients, function(idx) glmQLFTest(fit, coef = idx))
+  names(qlf_list) <- colnames(design)[2:n_coefficients]
+
+  for (nm in names(qlf_list)) {
+    results <- topTags(qlf_list[[nm]], n = Inf)$table
+    out_file <- sprintf("%s_%s.csv", prefix, gsub("[^A-Za-z0-9_]+", "_", nm))
+    write.csv(results, out_file)
+  }
+
+  qlf_list
+}
+
+main <- function() {
+  args <- commandArgs(trailingOnly = TRUE)
+
+  counts_path <- ifelse(length(args) >= 1, args[[1]], "test_dga_counts.csv")
+  metadata_path <- ifelse(length(args) >= 2, args[[2]], "dge_metadata_test.csv")
+  sample_to_remove <- ifelse(length(args) >= 3, args[[3]], "")
+
+  genotype_levels <- c("tt8fae1", "da1tt8fae1", "dar1tt8fae1", "da1dar1tt8fae1", "upl3tt8fae1")
+
+  input_data <- read_inputs(counts_path, metadata_path)
+  metadata <- remove_sample(input_data$metadata, sample_to_remove)
+  counts <- input_data$counts[, rownames(metadata), drop = FALSE]
+
+  design <- build_design(metadata, genotype_levels = genotype_levels)
+  edger_results <- run_edger(counts, metadata, design)
+  qlf_list <- run_all_contrasts(edger_results$fit, design)
+
+  save(edger_results$fit, file = "edgeR_fit_object.RData")
+  save(qlf_list, file = "edgeR_qlf_list.RData")
+
+  message("edgeR workflow completed successfully.")
+}
+
+if (sys.nframe() == 0) {
+  main()
+}
